@@ -6,14 +6,12 @@ import { resolveMachineId } from './deviceId';
 import { buildEntityDescriptor, directSpecOf } from './entity';
 import { evaluateAll } from './evaluateAll';
 import { additionalContextAndExit, allowAndExit, conditionalAllowNotice, denyAndExit, passThroughAndExit } from './hookOutput';
-import { loadAgentHops, resolveSubAgentLineage } from './hopChain';
 import { resolveAgentContext, resolveUserEmail } from './identity';
 import { canonicalToolName, mapToolToCedar } from './mapping';
 import { resolveDataDir } from './pluginPaths';
 import { readStdin } from './stdin';
 import { buildTraceId, deriveSpanId, toolSpanKey, traceparentHeader } from './trace';
 import { CedarEntityDescriptor, CedarRequest, PostToolUseInput } from './types';
-import { conversationFromTurn, directSessionFromTurn, loadOrStartTurn } from './turnCache';
 
 // PostToolUse fires after the tool has already run. An RTG deny cannot undo
 // it — Codex replaces the tool result with the block reason so the model
@@ -61,7 +59,6 @@ async function main(): Promise<void> {
     passThroughAndExit();
   }
 
-  const turn = loadOrStartTurn(input.session_id, input.turn_id, dataDir);
   // trace = this turn, span = one resource of this tool call. Same key
   // (tool_name + tool_input + action + resource) PreToolUse used, so each
   // resource's pair shares one span without shared state.
@@ -78,10 +75,6 @@ async function main(): Promise<void> {
       })
     : buildEntityDescriptor('Agent', agentCtx.agentId);
 
-  const hops = agentCtx.isSubAgent
-    ? resolveSubAgentLineage(input.session_id, agentCtx.subAgentId!, dataDir)
-    : loadAgentHops(input.session_id, dataDir);
-
   // Same current-hop prompt PreToolUse puts in transmission.userQuery.
   const serializedInput = JSON.stringify(input.tool_input || {});
   const currentHopContent =
@@ -92,8 +85,8 @@ async function main(): Promise<void> {
   // not closed Cedar context, so the evaluate payload carries it without a
   // schema change.
   const transmission = buildToolResponseTransmission(input.tool_response, currentHopContent);
-  const session = directSessionFromTurn(input.session_id, turn);
-  const conversationMessages = conversationFromTurn(turn);
+  // Thread id only — RTG attaches turn, hops and earlier prompts itself.
+  const session = { id: input.session_id };
 
   const requests = toolMapping.mappings.map((mapping) => {
     const resourceDescriptor = buildEntityDescriptor(
@@ -108,8 +101,6 @@ async function main(): Promise<void> {
       action: { name: mapping.actionName },
       resource: directSpecOf(resourceDescriptor),
       context: buildActionContext(mapping, {
-        hops,
-        conversationMessages,
         activeSessionCount,
         currentSession,
         model: input.model,
@@ -121,7 +112,7 @@ async function main(): Promise<void> {
     return { mapping, request, traceparent: traceparentFor(mapping) };
   });
 
-  debugLog(`-> post ${input.tool_name} (turn=${input.turn_id}, resources=${requests.length}, hops=${hops.length})`);
+  debugLog(`-> post ${input.tool_name} (turn=${input.turn_id}, resources=${requests.length})`);
   const aggregate = await evaluateAll(cfg, requests, dataDir, input.session_id);
   debugLog(`<= PostToolUse outcome=${aggregate.outcome}`);
 

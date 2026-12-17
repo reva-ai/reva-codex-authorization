@@ -41,7 +41,7 @@ const pluginPaths_1 = require("./pluginPaths");
 // Tracks how many subagents have been spawned so far *this turn*, so a
 // Cedar policy can see "this is spawn #4" and enforce a per-turn cap (e.g.
 // deny when subagentIndex > 5). Resets to 0 at the start of every new turn
-// (see resetSpawnCounter, called from authorizePrompt.ts's startTurn) —
+// (see resetSpawnCounter, called from authorizePrompt.ts) —
 // deliberately NOT a running total for the whole session, since a cap meant
 // to bound one turn's fan-out would otherwise keep tightening across a long
 // session until every later turn's first spawn was already over the limit.
@@ -147,9 +147,9 @@ function nextSpawnIndex(sessionId, dataDir) {
             releaseLock(lockPath);
     }
 }
-// Called once per turn, from UserPromptSubmit (authorizePrompt.ts), right
-// alongside startTurn() — so this turn's first spawn is #1 again, not a
-// continuation of every prior turn's count.
+// Called once per turn, from UserPromptSubmit (authorizePrompt.ts) — so this
+// turn's first spawn is #1 again, not a continuation of every prior turn's
+// count.
 function resetSpawnCounter(sessionId, dataDir) {
     try {
         fs.unlinkSync(cacheFile(sessionId, dataDir));

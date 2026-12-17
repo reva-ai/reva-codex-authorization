@@ -73,7 +73,8 @@ npm ci && npm run build
 An evaluation call can take up to `REVA_PDP_TIMEOUT_MS` (default 25 s) before the plugin
 gives up and blocks the action. A call touching several resources evaluates them in
 parallel, so it normally costs about one round trip. The hooks themselves are capped by
-`hooks/hooks.json`: 60 s for `PreToolUse` and `PostToolUse`, 45 s for `UserPromptSubmit`.
+`hooks/hooks.json`: 60 s for `PreToolUse` and `PostToolUse`, 45 s for `UserPromptSubmit`, 10 s for `Stop`
+(the end-of-turn summary, which nothing waits on).
 
 If calls are routinely slow, lower `REVA_PDP_TIMEOUT_MS` — you are trading a longer stall
 for a sooner block on a slow link.
@@ -119,7 +120,7 @@ whether or not the server has been registered.**
 ## Still stuck
 
 Open an issue in this repository's tracker
-//change(`gitlab.com/reva.ai/pep/plugins/codex`) with your `debug.log`. **Redact the transmitted
+with your `debug.log`. **Redact the transmitted
 content first** — debug output includes prompt, command and patch text.
 
 For anything security-sensitive, email **info@reva.ai** with "SECURITY" in the subject

@@ -12,9 +12,10 @@ would like credit in the release notes, say so and we will include it.
 ## What this software is, in security terms
 
 This is an **authorization enforcement point that runs on a developer's workstation**. Codex
-invokes it through five hooks — `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
-`PostToolUse` and `SessionEnd` — and on `UserPromptSubmit` and `PreToolUse` its answer
-decides whether the turn or the tool call runs at all.
+invokes it through six hooks — `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+`PostToolUse`, `Stop` and `SessionEnd` — and on `UserPromptSubmit` and `PreToolUse` its answer
+decides whether the turn or the tool call runs at all. `Stop` only reports the finished turn
+and can never block anything.
 
 It is not a passive audit log. It sees the developer's prompts and the arguments of every
 governed tool call, and it sends them to a Reva Policy Decision Point over HTTPS to be
@@ -27,8 +28,9 @@ machine.
 
 ## What it sends, and what it keeps
 
-Every evaluation is a request to `https://<REVA_HOST>/pdp/v2/ai/evaluation`. The table below
-is the complete set of content that leaves the machine.
+Every evaluation is a request to `https://<REVA_HOST>/pdp/ai/access/ai/evaluation`; when a turn
+finishes, one more request goes to `https://<REVA_HOST>/pdp/ai/access/ai/trace/summarize`. The table
+below is the complete set of content that leaves the machine.
 
 | Hook | Content transmitted |
 |---|---|
@@ -38,10 +40,15 @@ is the complete set of content that leaves the machine.
 | `PreToolUse` (MCP tool) | `JSON.stringify(tool_input)` — the full argument object passed to the MCP tool. |
 | `PreToolUse` (`spawn_agent`) | The spawn input, including the **message handed to the sub-agent**. |
 | `PostToolUse` | The **serialized tool response**, truncated to 10000 characters — i.e. command output, which includes the contents of any file the command read. |
-| every tool evaluation | The current turn's user prompt, again (truncated to 10000 characters), as one `conversation` message. |
+| `Stop` | The **assistant's final reply for the turn**, truncated to 16 KiB, with the turn's trace id and the thread id, to the `/pdp/ai/access/ai/trace/summarize` endpoint. Nothing is sent when Codex reports no reply. |
 
 One tool call can produce **several** evaluation requests — one per file or path it touches
 — and each carries the same content.
+
+The plugin sends **no conversation history and no chain of earlier actions** with a request:
+no earlier prompts, no `hops`, no turn number. Reva records the actions of each turn itself
+when it evaluates them, and attaches that history on its own side. For the same reason the
+plugin keeps no copy of your prompts on disk.
 
 Alongside the content, each request carries identity and resource metadata:
 
@@ -51,7 +58,7 @@ Alongside the content, each request carries identity and resource metadata:
 | subject / agent id | The ChatGPT **account id** | `chatgpt_account_id` from the same `id_token` (or `tokens.account_id` in `auth.json`), or `agent_id` / `REVA_AGENT_ID` when set |
 | resource id | The file, directory, repository, tool or sub-agent acted on | See "Paths" below |
 | context | Machine id, OS (`Windows` / `macOS` / `Linux`), the Codex surface, and — unless `REVA_MODEL_CONTEXT=0` — the model slug | local |
-| session | Session id, turn number, and a count of concurrent sessions on this machine | local |
+| session | Session id, and a count of concurrent sessions on this machine | local |
 | correlation ids | A per-chat **thread id** — the Codex session id, sent as `X-Reva-Thread-Id` — plus a per-turn trace id and a per-operation span id in the W3C `traceparent` header | local |
 
 At **session start** the plugin also registers entities with Reva's ingestion API, at
@@ -88,7 +95,7 @@ full command is sent regardless.
 
 ### What stays on the machine
 
-Turn caches, spawn counters, the active-session list, the per-session 401 latch, the cached
+Spawn counters, the active-session list, the per-session 401 latch, the cached
 machine id and the ingestion cache are written **only** to the plugin's data directory:
 
 - for a plugin install, the directory Codex provides as `PLUGIN_DATA` —
@@ -127,6 +134,7 @@ blocking signal Codex honours from a hook.
 | RTG returns 404 or 424 | **deny** — blocked while Reva is unavailable |
 | RTG returns 5xx | **deny** — blocked while Reva is unavailable |
 | Network error or timeout | **deny** — blocked while Reva is unavailable |
+| The end-of-turn summary (`Stop`) fails for any reason — Reva down, token rejected, timeout | **ignored** — the hook always exits 0 and the turn ends as normal |
 | RTG returns another 4xx, including 429 | **deny** |
 | One tool call touches several resources | **deny if any one is denied** |
 | A shell command touches more than 10 distinct paths | **deny**, with a request to split the command |

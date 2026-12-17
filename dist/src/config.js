@@ -11,7 +11,9 @@ const identity_1 = require("./identity");
 const DEFAULT_TIMEOUT_MS = 25000;
 // The path segment itself is Reva's actual API route — fixed by the
 // backend, not ours to rename regardless of what we call this internally.
-const RTG_PATH = '/pdp/v2/ai/evaluation';
+const RTG_PATH = '/pdp/ai/access/ai/evaluation';
+const PLUGIN_VERSION_PATH = '/pdp/ai/access/ai/plugin/version';
+const SUMMARIZE_PATH = '/pdp/ai/access/ai/trace/summarize';
 const INGESTION_PATH = '/ingestion/v2';
 // REVA_HOST overrides this.
 exports.DEFAULT_HOST = 'api.reva.ai';
@@ -90,6 +92,8 @@ function loadConfig(env = process.env, configPath) {
     const fromFile = (0, codexRevaConfig_1.readCodexRevaConfig)(configPath);
     const host = env.REVA_HOST?.trim() || fromFile.host || exports.DEFAULT_HOST;
     const rtgUrl = urlFromHost(host, RTG_PATH);
+    const pluginVersionUrl = urlFromHost(host, PLUGIN_VERSION_PATH);
+    const summarizeUrl = urlFromHost(host, SUMMARIZE_PATH);
     const ingestionUrl = urlFromHost(host, INGESTION_PATH);
     const authorization = fromFile.authToken || env.REVA_AUTH_TOKEN?.trim() || '';
     if (!authorization) {
@@ -103,6 +107,8 @@ function loadConfig(env = process.env, configPath) {
     }
     return {
         rtgUrl,
+        pluginVersionUrl,
+        summarizeUrl,
         authorization,
         // ACCOUNT-scoped, not machine-scoped: one ChatGPT account is one Agent
         // across every machine it signs in from. NO FALLBACK — if no account id can be

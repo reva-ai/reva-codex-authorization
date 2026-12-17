@@ -1,4 +1,14 @@
 import { debugLog } from './debug';
+import {
+  ERROR_TYPE_PLUGIN_VERSION_INVALID,
+  invalidPluginVersionReason,
+  isPluginVersionErrorType,
+  PLUGIN_VERSION,
+  PluginVersionWindow,
+  unsupportedPluginVersionReason,
+} from './pluginVersion';
+import { markPluginVersionBlocked, readPluginVersionGate } from './pluginVersionGate';
+import { buildRtgA2aBody } from './rtgBody';
 import { isCircuitOpen, openCircuit } from './rtgCircuitBreaker';
 import { CedarRequest, RtgResult, RevaConfig } from './types';
 
@@ -61,6 +71,27 @@ function guardrailsOutcomeOf(json: any): { outcome?: string; reason?: string } {
   };
 }
 
+// The obligation contract (2026-11-23) that supersedes guardrailsOutcomeOf
+// above: a 200 whose body carries a non-empty context.obligations[] means a
+// human must confirm before proceeding — same "ask" treatment the legacy
+// guardrails.outcome === "conditional_allow" signal got. Each obligation is
+// { id, fulfillment, ask_details, policies[] }; ask_details is the
+// human-readable reason when RTG supplied one. By design, just check
+// presence/non-emptiness here, nothing fulfillment-specific — wait mode
+// (the only mode these CLI plugins see) never settles an obligation
+// mid-session the way a held/retried gateway call can.
+function obligationsOf(json: any): { present: boolean; reason?: string } {
+  const context = json != null && typeof json === 'object' && !Array.isArray(json) ? json.context : undefined;
+  const obligations = context != null && typeof context === 'object' && !Array.isArray(context) ? context.obligations : undefined;
+  if (!Array.isArray(obligations) || obligations.length === 0) return { present: false };
+  const first = obligations[0];
+  const reason =
+    first != null && typeof first === 'object' && typeof first.ask_details === 'string' && first.ask_details.trim()
+      ? first.ask_details
+      : undefined;
+  return { present: true, reason };
+}
+
 async function postJson(
   cfg: RevaConfig,
   url: string,
@@ -113,7 +144,44 @@ async function postToRtg(
   traceparent: string,
   threadId?: string,
 ): Promise<RtgHttpResponse> {
-  return postJson(cfg, cfg.rtgUrl, request, traceparent, threadId);
+  return postJson(cfg, cfg.rtgUrl, buildRtgA2aBody(request, PLUGIN_VERSION), traceparent, threadId);
+}
+
+export async function fetchPluginVersionWindow(cfg: RevaConfig): Promise<PluginVersionWindow | null> {
+  // Keep this short — SessionStart awaits it and must not stall startup.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(cfg.timeoutMs, 1000));
+  try {
+    // No X-Reva-Verification-Codes: CODE_USER_SCOPE needs a request body with
+    // principal.id. getVersion is a GET with no body, so that check cannot
+    // succeed here — only evaluate sends it.
+    const headers: Record<string, string> = {
+      'X-API-Origin-App': 'CODEX',
+      ...(cfg.authorization ? { 'X-API-Token': cfg.authorization } : {}),
+    };
+    debugLog(`getPluginVersion: GET ${cfg.pluginVersionUrl}`);
+    const res = await fetch(cfg.pluginVersionUrl, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    const text = await res.text().catch(() => '');
+    const json = parseJson(text);
+    if (res.status !== 200 || json == null || typeof json !== 'object') {
+      debugLog(`getPluginVersion: HTTP ${res.status} ${text.slice(0, 200)}`);
+      return null;
+    }
+    const minimumSupportedVersion =
+      typeof json.minimumSupportedVersion === 'string' ? json.minimumSupportedVersion.trim() : '';
+    const currentVersion = typeof json.currentVersion === 'string' ? json.currentVersion.trim() : '';
+    if (!minimumSupportedVersion || !currentVersion) return null;
+    return { minimumSupportedVersion, currentVersion };
+  } catch (err: any) {
+    debugLog(`getPluginVersion: failed — ${err?.message || String(err)}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Only 401 and 413 fail open here — everything else operational (404, 424,
@@ -249,7 +317,21 @@ export async function evaluate(
     };
   }
 
+  // SessionStart writes this latch via getVersion. Evaluate only reads it.
+  const versionGate = readPluginVersionGate(threadId, pluginDataDir);
+  if (versionGate.status === 'blocked') {
+    debugLog(`evaluate: RTG not called — plugin version blocked for this session (${versionGate.errorType})`);
+    return {
+      decision: 'deny',
+      reason: versionGate.reason,
+      errorType: versionGate.errorType,
+      status: 403,
+      raw: { pluginVersion: PLUGIN_VERSION, gate: 'blocked' },
+    };
+  }
+
   try {
+    debugLog(`evaluate: POST ${cfg.rtgUrl} pluginVersion=${PLUGIN_VERSION}`);
     const res = await postToRtg(cfg, request, traceparent, threadId);
     // Logged once here, centrally, so every caller gets it for free rather
     // than each hook needing to remember to log the response itself — the
@@ -259,10 +341,11 @@ export async function evaluate(
 
     if (res.status === 200) {
       const guardrails = guardrailsOutcomeOf(res.json);
-      if (guardrails.outcome === 'conditional_allow') {
+      const obligations = obligationsOf(res.json);
+      if (obligations.present || guardrails.outcome === 'conditional_allow') {
         return {
           decision: 'ask',
-          reason: guardrails.reason || 'Reva governance requires manual review for this request',
+          reason: obligations.reason || guardrails.reason || 'Reva governance requires manual review for this request',
           status: 200,
           raw: res.json,
         };
@@ -278,6 +361,22 @@ export async function evaluate(
     }
 
     if (res.status === 403) {
+      const errorType = errorTypeOf(res.json);
+      if (isPluginVersionErrorType(errorType)) {
+        const versionErrorType = errorType!;
+        const reason =
+          versionErrorType === ERROR_TYPE_PLUGIN_VERSION_INVALID
+            ? invalidPluginVersionReason()
+            : unsupportedPluginVersionReason(PLUGIN_VERSION);
+        if (threadId) markPluginVersionBlocked(threadId, pluginDataDir, reason, versionErrorType);
+        return {
+          decision: 'deny',
+          reason,
+          errorType: versionErrorType,
+          status: 403,
+          raw: res.json ?? res.text,
+        };
+      }
       // Always this fixed message on a policy deny, regardless of whatever
       // reason RTG's own response carries — per explicit instruction, the
       // end user sees a consistent, generic notice rather than RTG's
@@ -287,7 +386,7 @@ export async function evaluate(
       return {
         decision: 'deny',
         reason: "Blocked by your organization's security policy.",
-        errorType: errorTypeOf(res.json),
+        errorType,
         status: 403,
         raw: res.json ?? res.text,
       };
@@ -308,5 +407,63 @@ export async function evaluate(
   } catch (err: any) {
     debugLog(`evaluate: RTG request failed — ${err?.message || String(err)}`);
     return handleTransportFailure(err);
+  }
+}
+
+export interface TraceSummarizeRequest {
+  trace_id: string;
+  output?: string;
+  thread_id?: string;
+}
+
+function headersForDebugLog(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = { ...headers };
+  if (out['X-API-Token']) {
+    out['X-API-Token'] = `set (${out['X-API-Token'].length} chars)`;
+  }
+  return out;
+}
+
+// Best-effort: closes one prompt trace so RTG can write trace_summary from the
+// hops it recorded during evaluate. Never throws into the hook — a failed
+// summarize must not affect Codex.
+export async function summarizeTrace(
+  cfg: RevaConfig,
+  body: TraceSummarizeRequest,
+): Promise<{ ok: boolean; status?: number; reason?: string }> {
+  const controller = new AbortController();
+  // Nothing waits on this result, so keep it short.
+  const timer = setTimeout(() => controller.abort(), Math.min(cfg.timeoutMs, 5000));
+  try {
+    const payload = JSON.stringify(body);
+    // No X-Reva-Verification-Codes: CODE_USER_SCOPE needs principal.id in the
+    // body, and summarize only sends trace_id/output/thread_id. Auth is the
+    // API token alone.
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-API-Origin-App': 'CODEX',
+      ...(cfg.authorization ? { 'X-API-Token': cfg.authorization } : {}),
+      ...(cfg.policyStoreId ? { policyStoreId: cfg.policyStoreId } : {}),
+      ...(body.thread_id ? { 'X-Reva-Thread-Id': body.thread_id } : {}),
+    };
+    debugLog(
+      `summarizeTrace: POST ${cfg.summarizeUrl} headers=${JSON.stringify(headersForDebugLog(headers))} body=${payload}`,
+    );
+    const res = await fetch(cfg.summarizeUrl, {
+      method: 'POST',
+      headers,
+      body: payload,
+      signal: controller.signal,
+    });
+    const text = await res.text().catch(() => '');
+    debugLog(`summarizeTrace: HTTP ${res.status} ${text.slice(0, 200)}`);
+    if (res.status === 202) return { ok: true, status: 202 };
+    return { ok: false, status: res.status, reason: text.slice(0, 300) };
+  } catch (err: any) {
+    const reason = err?.message || String(err);
+    debugLog(`summarizeTrace: failed — ${reason}`);
+    return { ok: false, reason };
+  } finally {
+    clearTimeout(timer);
   }
 }

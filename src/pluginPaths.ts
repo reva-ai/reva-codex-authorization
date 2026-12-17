@@ -1,8 +1,8 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-// Where the file-backed per-session caches (turns, hops, spawns,
-// active-sessions, entity-types) live.
+// Where the file-backed per-session caches (spawns, active-sessions,
+// entity-types) live.
 //
 // Codex sets PLUGIN_DATA — a per-plugin writable directory — for hooks that
 // come from a plugin bundle, and also sets CLAUDE_PLUGIN_DATA to the same
