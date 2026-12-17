@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.truncatePrompt = truncatePrompt;
 exports.osAttribute = osAttribute;
 exports.buildActionContext = buildActionContext;
 exports.buildInvokeAgentContext = buildInvokeAgentContext;
@@ -41,6 +42,13 @@ exports.serializeToolResponse = serializeToolResponse;
 exports.buildToolResponseTransmission = buildToolResponseTransmission;
 const nodeOs = __importStar(require("node:os"));
 const ingestionClient_1 = require("./ingestionClient");
+// Sent as the invokeAgent userQuery. An RTG 413 fails open for that request,
+// so raise this only after confirming the RTG accepts the resulting request
+// size.
+const MAX_PROMPT_LENGTH = 10000;
+function truncatePrompt(prompt) {
+    return prompt.length > MAX_PROMPT_LENGTH ? `${prompt.slice(0, MAX_PROMPT_LENGTH)}…` : prompt;
+}
 // Exported (with an injectable platform, defaulting to the real one) so
 // tests can cover the mapping directly without mocking node:os — same
 // pattern config.ts's loadConfig(env = process.env) uses.
@@ -50,15 +58,6 @@ function osAttribute(platform = nodeOs.platform()) {
     if (platform === 'darwin')
         return 'macOS';
     return 'Linux';
-}
-function activeTurnEvidence(extras) {
-    const messages = extras.conversationMessages || [];
-    return {
-        // Canonical direct-AI placement. An empty array is meaningful for the
-        // first hop of a turn and keeps every request on one stable shape.
-        hops: extras.hops || [],
-        ...(messages.length > 0 ? { conversation: { messages } } : {}),
-    };
 }
 function activeSessionFields(extras) {
     return {
@@ -74,29 +73,27 @@ function activeSessionFields(extras) {
 }
 function buildActionContext(mapping, extras = {}) {
     const timestamp = Date.now();
-    const evidence = activeTurnEvidence(extras);
     const sessions = activeSessionFields(extras);
     switch (mapping.actionName) {
         case 'invokeTool':
-            return { timestamp, ...evidence, ...sessions };
+            return { timestamp, ...sessions };
         case 'spawn':
-            return { timestamp, subagentIndex: extras.subagentIndex ?? 1, ...evidence, ...sessions };
+            return { timestamp, subagentIndex: extras.subagentIndex ?? 1, ...sessions };
         case 'executeBash':
-            return { timestamp, command: mapping.command ?? '', ...evidence, ...sessions };
+            return { timestamp, command: mapping.command ?? '', ...sessions };
         case 'read':
         case 'write':
         case 'edit':
         case 'glob':
         case 'grep':
-            return { timestamp, ...evidence, ...sessions };
+            return { timestamp, ...sessions };
         default:
-            return { timestamp, ...evidence, ...sessions };
+            return { timestamp, ...sessions };
     }
 }
 function buildInvokeAgentContext(activeSessionCount = 0, currentSession, extras = {}) {
     return {
         timestamp: Date.now(),
-        hops: [],
         ...activeSessionFields({ activeSessionCount, currentSession, ...extras }),
     };
 }

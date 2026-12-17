@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { evaluate } from '../src/rtgClient';
+import { evaluate, summarizeTrace } from '../src/rtgClient';
 import { CedarRequest, RevaConfig } from '../src/types';
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
@@ -16,12 +16,14 @@ async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 }
 
 const baseCfg: RevaConfig = {
-  rtgUrl: 'https://pdp.test/pdp/v2/ai/evaluation',
+  rtgUrl: 'https://pdp.test/pdp/ai/access/ai/evaluation',
+  pluginVersionUrl: 'https://pdp.test/pdp/ai/access/ai/plugin/version',
   authorization: 'test-token',
   agentId: 'agent-a',
   timeoutMs: 1000,
   ingestionUrl: 'https://pdp.test/ingestion/v2',
   ingestionTimeoutMs: 1000,
+  summarizeUrl: 'https://pdp.test/pdp/ai/access/ai/trace/summarize',
 };
 
 const baseRequest: CedarRequest = {
@@ -32,15 +34,6 @@ const baseRequest: CedarRequest = {
   context: {
     timestamp: 1,
     prompt: 'find docs',
-    hops: [
-      {
-        seq: 1,
-        subject: { type: 'User', id: 'alice@example.com' },
-        action: { name: 'invokeAgent' },
-        resource: { type: 'Agent', id: 'agent-a' },
-        time: '2026-08-19T10:00:00Z',
-      },
-    ],
   },
   transmission: {
     promptKey: 'userQuery',
@@ -48,7 +41,7 @@ const baseRequest: CedarRequest = {
     role: 'assistant',
     contentType: 'text/plain',
   },
-  session: { id: 'sess-1', turn: 1, startedAt: '2026-08-19T10:00:00Z' },
+  session: { id: 'sess-1' },
 };
 
 async function withFetch<T>(impl: typeof fetch, fn: () => Promise<T>): Promise<T> {
@@ -109,6 +102,63 @@ test('200 with guardrails.outcome "conditional_allow" but no reason falls back t
       const result = await evaluate(baseCfg, baseRequest, '00-x-y-01');
       assert.equal(result.decision, 'ask');
       assert.ok(result.reason);
+    },
+  );
+});
+
+test('200 with a non-empty context.obligations[] asks instead of allowing, using ask_details', async () => {
+  await withFetch(
+    (async () =>
+      new Response(
+        JSON.stringify({
+          decision: true,
+          context: {
+            obligations: [
+              {
+                id: 'urn:reva:obligation:approval',
+                fulfillment: 'hitl-required',
+                ask_details: "Refunds over $500 need a manager's approval",
+                policies: [{ policy_id: 'p1', policy_name: 'Refund needs approval' }],
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      )) as any,
+    async () => {
+      const result = await evaluate(baseCfg, baseRequest, '00-x-y-01');
+      assert.equal(result.decision, 'ask');
+      assert.equal(result.status, 200);
+      assert.equal(result.reason, "Refunds over $500 need a manager's approval");
+    },
+  );
+});
+
+test('200 with a non-empty context.obligations[] but no ask_details falls back to a default', async () => {
+  await withFetch(
+    (async () =>
+      new Response(
+        JSON.stringify({
+          decision: true,
+          context: { obligations: [{ id: 'urn:reva:obligation:guardrail-approval', fulfillment: 'hitl-required' }] },
+        }),
+        { status: 200 },
+      )) as any,
+    async () => {
+      const result = await evaluate(baseCfg, baseRequest, '00-x-y-01');
+      assert.equal(result.decision, 'ask');
+      assert.ok(result.reason);
+    },
+  );
+});
+
+test('200 with an empty context.obligations[] still allows', async () => {
+  await withFetch(
+    (async () => new Response(JSON.stringify({ decision: true, context: { obligations: [] } }), { status: 200 })) as any,
+    async () => {
+      const result = await evaluate(baseCfg, baseRequest, '00-x-y-01');
+      assert.equal(result.decision, 'allow');
+      assert.equal(result.status, 200);
     },
   );
 });
@@ -367,12 +417,42 @@ test('request uses canonical body and raw X-API-Token header', async () => {
   assert.equal(headers?.['X-API-Origin-App'], 'CODEX');
   assert.equal(headers?.['X-Reva-Verification-Codes'], 'CODE_USER_SCOPE');
   assert.equal(headers?.Authorization, undefined);
-  assert.equal(body.transmission.promptKey, 'userQuery');
-  assert.deepEqual(body.context.hops[0].action, { name: 'invokeAgent' });
-  assert.deepEqual(body.session, baseRequest.session);
-  assert.equal('messages' in body.session, false);
+  // The Reva fields sit under rtg/a2a; the prompt, the principal and the plugin version are at the root.
+  const a2a = body['rtg/a2a'];
+  assert.equal(a2a.transmission.promptKey, 'userQuery');
+  assert.equal(body.userQuery, baseRequest.transmission.userQuery);
+  assert.equal(typeof body.pluginVersion, 'string');
+  assert.ok(body.pluginVersion.length > 0);
+  assert.deepEqual(a2a.session, { id: 'sess-1' });
+  assert.equal(a2a.threadId, 'sess-1');
+  for (const key of ['messages', 'turn', 'startedAt']) {
+    assert.equal(key in a2a.session, false, `session must not carry ${key}`);
+  }
+  assert.equal('hops' in a2a.context, false);
+  assert.equal('conversation' in a2a.context, false);
   assert.equal('entities' in body, false);
+  assert.equal('entities' in a2a, false);
   assert.equal('hops' in body, false);
+  assert.equal('hops' in a2a, false);
+  // Nothing of the flat shape is left at the root except the principal, the prompt and the version.
+  assert.deepEqual(Object.keys(body).sort(), ['pluginVersion', 'principal', 'rtg/a2a', 'userQuery']);
+});
+
+test('the principal is sent at the top level and under rtg/a2a', async () => {
+  let body: any;
+  await withFetch(
+    (async (_url: any, opts: any) => {
+      body = JSON.parse(opts.body);
+      return new Response(JSON.stringify({ decision: true }), { status: 200 });
+    }) as any,
+    async () => {
+      await evaluate(baseCfg, baseRequest, '00-x-y-01');
+    },
+  );
+  assert.deepEqual(body.principal, baseRequest.principal);
+  assert.deepEqual(body['rtg/a2a'].principal, baseRequest.principal);
+  assert.deepEqual(body['rtg/a2a'].subject, baseRequest.subject);
+  assert.equal(typeof body.principal.id, 'string');
 });
 
 
@@ -538,4 +618,72 @@ test('with a pluginDataDir, statuses that now fail closed never open the circuit
       );
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// summarizeTrace — closes one turn's trace when the Stop hook fires
+// ---------------------------------------------------------------------------
+
+test('summarizeTrace POSTs trace_id, thread_id and output to the summarize URL', async () => {
+  let url: string | undefined;
+  let init: any;
+  const result = await withFetch(
+    (async (u: any, opts: any) => {
+      url = u;
+      init = opts;
+      return new Response('', { status: 202 });
+    }) as any,
+    () => summarizeTrace(baseCfg, { trace_id: 'a'.repeat(32), thread_id: 'sess-1', output: 'all done' }),
+  );
+  assert.deepEqual(result, { ok: true, status: 202 });
+  assert.equal(url, 'https://pdp.test/pdp/ai/access/ai/trace/summarize');
+  assert.equal(init.method, 'POST');
+  assert.deepEqual(JSON.parse(init.body), { trace_id: 'a'.repeat(32), thread_id: 'sess-1', output: 'all done' });
+  assert.equal(init.headers['X-API-Token'], 'test-token');
+  assert.equal(init.headers['X-API-Origin-App'], 'CODEX');
+  assert.equal(init.headers['X-Reva-Thread-Id'], 'sess-1');
+  assert.equal(init.headers['Content-Type'], 'application/json');
+});
+
+test('summarizeTrace does not send X-Reva-Verification-Codes — CODE_USER_SCOPE needs principal.id in the body', async () => {
+  let headers: Record<string, string> | undefined;
+  await withFetch(
+    (async (_u: any, opts: any) => {
+      headers = opts.headers;
+      return new Response('', { status: 202 });
+    }) as any,
+    () => summarizeTrace(baseCfg, { trace_id: 'a'.repeat(32), thread_id: 'sess-1' }),
+  );
+  assert.equal(headers?.['X-Reva-Verification-Codes'], undefined);
+});
+
+test('summarizeTrace omits the thread header when there is no thread id', async () => {
+  let headers: Record<string, string> | undefined;
+  await withFetch(
+    (async (_u: any, opts: any) => {
+      headers = opts.headers;
+      return new Response('', { status: 202 });
+    }) as any,
+    () => summarizeTrace(baseCfg, { trace_id: 'a'.repeat(32) }),
+  );
+  assert.equal(headers?.['X-Reva-Thread-Id'], undefined);
+});
+
+test('summarizeTrace reports, never throws, on a non-202 answer', async () => {
+  const result = await withFetch(
+    (async () => new Response('nope', { status: 400 })) as any,
+    () => summarizeTrace(baseCfg, { trace_id: 'a'.repeat(32) }),
+  );
+  assert.deepEqual(result, { ok: false, status: 400, reason: 'nope' });
+});
+
+test('summarizeTrace reports, never throws, when the request fails', async () => {
+  const result = await withFetch(
+    (async () => {
+      throw new Error('connection refused');
+    }) as any,
+    () => summarizeTrace(baseCfg, { trace_id: 'a'.repeat(32) }),
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'connection refused');
 });

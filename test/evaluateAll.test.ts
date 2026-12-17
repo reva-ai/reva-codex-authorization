@@ -4,12 +4,14 @@ import { evaluateAll } from '../src/evaluateAll';
 import { CedarActionMapping, CedarRequest, RevaConfig } from '../src/types';
 
 const cfg: RevaConfig = {
-  rtgUrl: 'https://pdp.test/pdp/v2/ai/evaluation',
+  rtgUrl: 'https://pdp.test/pdp/ai/access/ai/evaluation',
+  pluginVersionUrl: 'https://pdp.test/pdp/ai/access/ai/plugin/version',
   authorization: 'test-token',
   agentId: 'agent-a',
   timeoutMs: 1000,
   ingestionUrl: 'https://pdp.test/ingestion/v2',
   ingestionTimeoutMs: 1000,
+  summarizeUrl: 'https://pdp.test/pdp/ai/access/ai/trace/summarize',
 };
 
 function mappingFor(id: string): CedarActionMapping {
@@ -22,9 +24,9 @@ function requestFor(id: string): CedarRequest {
     principal: { type: 'User', id: 'alice@example.com' },
     action: { name: 'executeBash' },
     resource: { type: 'File', id },
-    context: { timestamp: 1, hops: [] },
+    context: { timestamp: 1 },
     transmission: { promptKey: 'userQuery', userQuery: 'x', role: 'assistant', contentType: 'text/plain' },
-    session: { id: 'sess-1', turn: 1, startedAt: '2026-08-19T10:00:00Z' },
+    session: { id: 'sess-1' },
   };
 }
 
@@ -40,7 +42,7 @@ async function withFetchByResource<T>(
   const original = globalThis.fetch;
   globalThis.fetch = (async (_url: string, init: any) => {
     const body = JSON.parse(init.body);
-    const spec = statusFor[body.resource.id] ?? { status: 200 };
+    const spec = statusFor[body['rtg/a2a'].resource.id] ?? { status: 200 };
     return new Response(JSON.stringify(spec.body ?? {}), { status: spec.status });
   }) as any;
   try {
@@ -174,7 +176,7 @@ test('each request is sent with its own traceparent', async () => {
   const original = globalThis.fetch;
   const seen: Record<string, string> = {};
   globalThis.fetch = (async (_url: string, init: any) => {
-    seen[JSON.parse(init.body).resource.id] = new Headers(init.headers).get('traceparent') ?? '';
+    seen[JSON.parse(init.body)['rtg/a2a'].resource.id] = new Headers(init.headers).get('traceparent') ?? '';
     return new Response('{}', { status: 200 });
   }) as any;
   try {

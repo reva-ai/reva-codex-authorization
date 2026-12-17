@@ -24,7 +24,7 @@ async function runHook(entrypoint: string, input: Record<string, unknown>, cwd: 
     req.on('data', (c) => (raw += c));
     req.on('end', () => {
       try {
-        const body = JSON.parse(raw);
+        const body = JSON.parse(raw)?.['rtg/a2a'];
         if (body?.action) {
           recorded.push({ resourceId: body.resource.id, traceparent: String(req.headers.traceparent ?? '') });
         }

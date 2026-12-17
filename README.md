@@ -20,7 +20,7 @@ Plugin id: `reva-security`, from the `reva-plugins` marketplace.
 
 ## How it works
 
-The plugin hooks five points in a Codex session:
+The plugin hooks six points in a Codex session:
 
 | When | What happens |
 | --- | --- |
@@ -28,6 +28,7 @@ The plugin hooks five points in a Codex session:
 | You submit a prompt | Checks whether you're allowed to invoke the coding agent at all this turn. A deny blocks the turn. |
 | Before a governed tool call | Checks whether that specific action is allowed, and blocks it if not. |
 | After a governed tool call completes | Re-evaluates with the actual result, for policies that care what a command returned. Codex does not fire this for every call, so it is not an audit backstop. |
+| A turn finishes | Tells Reva the turn is over and sends the assistant's final reply, so Reva can write a summary of the turn from the actions it already recorded. Never blocks, and never changes how the turn ends. |
 | A session ends | Removes the session from local active-session tracking. No Reva request. |
 
 Every check is synchronous, before (or immediately after) the action. Codex runs a plugin's
@@ -82,7 +83,7 @@ lies outside the repository root, the plugin falls back to the absolute path.
 
 This plugin transmits the  **the text of your prompts, your shell commands, whole patches,the contents of
 files being written or read and **MCP tool arguments** and the message handed to a spawned sub-agent;
-- **tool output**** to your Reva tenant for evaluation.
+- **tool output**** to your Reva tenant for evaluation. When a turn finishes it also sends **the assistant's final reply** (up to 16 KiB) so Reva can summarize the turn.
 
 That is the point — a policy cannot judge an action it cannot see — but it is a real change
 to your environment, and anyone rolling this out to a team should read

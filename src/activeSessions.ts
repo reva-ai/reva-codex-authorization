@@ -22,7 +22,7 @@ import { safeFileName, stateDir } from './pluginPaths';
 // Code plugin's sessions — see pluginPaths.ts for why the two plugins keep
 // separate state directories.
 //
-// Best-effort throughout, same as turnCache/hopChain/spawnCounter: if the
+// Best-effort throughout, same as spawnCounter: if the
 // cache can't be read or written, callers just get an empty/best-guess
 // result rather than failing the request.
 

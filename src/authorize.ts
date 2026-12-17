@@ -3,10 +3,9 @@ import { loadConfig } from './config';
 import { buildActionContext, buildTransmission } from './context';
 import { debugLog } from './debug';
 import { resolveMachineId } from './deviceId';
-import { buildEntityDescriptor, directSpecOf, refOf } from './entity';
+import { buildEntityDescriptor, directSpecOf } from './entity';
 import { evaluateAll } from './evaluateAll';
 import { additionalContextAndExit, allowAndExit, conditionalAllowNotice, denyAndExit, passThroughAndExit } from './hookOutput';
-import { enqueuePendingSpawnLineage, loadAgentHops, resolveSubAgentLineage } from './hopChain';
 import { resolveAgentContext, resolveSessionEntrypoint, resolveUserEmail } from './identity';
 import { MAX_BASH_RESOURCES, canonicalToolName, mapToolToCedar } from './mapping';
 import { triggerMcpIngestionForInvokedServer } from './mcpIngestionTrigger';
@@ -14,8 +13,7 @@ import { resolveDataDir } from './pluginPaths';
 import { nextSpawnIndex } from './spawnCounter';
 import { readStdin } from './stdin';
 import { buildTraceId, deriveSpanId, toolSpanKey, traceparentHeader } from './trace';
-import { CedarEntityDescriptor, CedarHop, CedarRequest, PreToolUseInput } from './types';
-import { conversationFromTurn, directSessionFromTurn, loadOrStartTurn } from './turnCache';
+import { CedarEntityDescriptor, CedarRequest, PreToolUseInput } from './types';
 
 async function main(): Promise<void> {
   const raw = await readStdin();
@@ -93,9 +91,8 @@ async function main(): Promise<void> {
   // this tool call. The span key is tool_name + tool_input + action +
   // resource (toolSpanKey), which PostToolUse sees identically, so each
   // resource's pre/post pair shares one span without either process having
-  // to tell the other anything. loadOrStartTurn only persists what
-  // turn_id can't give us: the prompt text, the turn ordinal and startedAt.
-  const turn = loadOrStartTurn(input.session_id, input.turn_id, dataDir);
+  // to tell the other anything. Nothing is persisted for this: RTG records
+  // the hops of the trace itself.
   const traceId = buildTraceId(input.turn_id);
   const traceparentFor = (mapping: { actionName: string; resourceId: string }): string =>
     traceparentHeader(traceId, deriveSpanId(traceId, toolSpanKey(input.tool_name, input.tool_input, mapping)));
@@ -118,11 +115,6 @@ async function main(): Promise<void> {
         agentType: agentCtx.subAgentType || 'subagent',
       })
     : buildEntityDescriptor('Agent', agentCtx.agentId);
-  const subject = refOf(subjectDescriptor);
-
-  const hops: CedarHop[] = agentCtx.isSubAgent
-    ? resolveSubAgentLineage(input.session_id, agentCtx.subAgentId!, dataDir)
-    : loadAgentHops(input.session_id, dataDir);
 
   // The current transmission describes this tool hop. If the host calls this
   // hook without UserPromptSubmit, use only real action data observed here,
@@ -132,8 +124,8 @@ async function main(): Promise<void> {
     toolMapping.mappings[0].command?.trim() ||
     (serializedInput !== '{}' ? serializedInput : input.tool_name);
   const transmission = buildTransmission(currentHopContent, 'assistant', input.tool_name);
-  const session = directSessionFromTurn(input.session_id, turn);
-  const conversationMessages = conversationFromTurn(turn);
+  // Thread id only — RTG attaches turn, hops and earlier prompts itself.
+  const session = { id: input.session_id };
 
   // One CedarRequest per resource this single tool call touches. Everything
   // except `resource` and the per-action context is identical across them,
@@ -152,8 +144,6 @@ async function main(): Promise<void> {
       resource: directSpecOf(resourceDescriptor),
       context: buildActionContext(mapping, {
         subagentIndex,
-        hops,
-        conversationMessages,
         activeSessionCount,
         currentSession,
         model: input.model,
@@ -164,21 +154,6 @@ async function main(): Promise<void> {
     };
     return { mapping, request, traceparent: traceparentFor(mapping) };
   });
-
-  // If this action IS a spawn, queue the lineage the resulting subagent
-  // should inherit — see hopChain.ts for why this is a FIFO queue and what
-  // would have to be observed to replace it with SubagentStart's agent_id.
-  if (isSpawn) {
-    const spawnMapping = toolMapping.mappings.find((m) => m.actionName === 'spawn')!;
-    const spawnHop: CedarHop = {
-      seq: hops.length + 1,
-      subject,
-      action: { name: 'spawn' },
-      resource: { type: spawnMapping.resourceType, id: spawnMapping.resourceId },
-      time: new Date().toISOString(),
-    };
-    enqueuePendingSpawnLineage(input.session_id, hops, spawnHop, dataDir);
-  }
 
   const aggregate = await evaluateAll(cfg, requests, dataDir, input.session_id);
   debugLog(`<= PreToolUse outcome=${aggregate.outcome}`);

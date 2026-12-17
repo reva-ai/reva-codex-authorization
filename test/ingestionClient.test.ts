@@ -17,12 +17,14 @@ import { osFamily } from '../src/deviceId';
 import { RevaConfig } from '../src/types';
 
 const cfg: RevaConfig = {
-  rtgUrl: 'https://pdp.test/pdp/v2/ai/evaluation',
+  rtgUrl: 'https://pdp.test/pdp/ai/access/ai/evaluation',
+  pluginVersionUrl: 'https://pdp.test/pdp/ai/access/ai/plugin/version',
   authorization: 'test-token',
   agentId: 'machine-1',
   timeoutMs: 1000,
   ingestionUrl: 'https://pdp.test/ingestion/v2',
   ingestionTimeoutMs: 1000,
+  summarizeUrl: 'https://pdp.test/pdp/ai/access/ai/trace/summarize',
 };
 
 interface Call {

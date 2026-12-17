@@ -94,7 +94,7 @@ and make sure the matching entity exists in your Reva tenant.
 The host accepts a bare name (`api.example.reva.ai`) or one with a scheme, which is
 stripped. Trailing slashes are removed. Paths are fixed in code:
 
-- evaluation: `/pdp/v2/ai/evaluation`
+- evaluation: `/pdp/ai/access/ai/evaluation`
 - ingestion: `/ingestion/v2`
 
 The scheme is **HTTPS for every host** except `localhost`, `127.0.0.1` and `[::1]`, which
@@ -116,6 +116,7 @@ configured.
 | Token or agent id missing, unreadable hook payload, or any internal error | **blocked, every action** — fails closed |
 | A shell command touches more than 10 distinct paths | **blocked**, with a request to split it |
 | A patch whose target files cannot be parsed | **blocked** |
+| The end-of-turn summary (the `Stop` hook) fails — Reva down, token rejected, timeout of up to 5 s | **ignored** — it never blocks and the turn ends as normal |
 
 A 401 latches only the session that received it: the plugin stops calling the RTG for the
 rest of that session, other sessions are unaffected, and a new session always calls again.

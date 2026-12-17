@@ -20,14 +20,18 @@ const base = { REVA_AUTH_TOKEN: 'test-token', REVA_AGENT_ID: 'fixed-agent' } as 
 
 test('defaults to api.reva.ai over https with the fixed paths', () => {
   const cfg = loadConfig({ ...base }, NO_CONFIG);
-  assert.equal(cfg.rtgUrl, 'https://api.reva.ai/pdp/v2/ai/evaluation');
+  assert.equal(cfg.rtgUrl, 'https://api.reva.ai/pdp/ai/access/ai/evaluation');
+  assert.equal(cfg.pluginVersionUrl, 'https://api.reva.ai/pdp/ai/access/ai/plugin/version');
   assert.equal(cfg.ingestionUrl, 'https://api.reva.ai/ingestion/v2');
+  assert.equal(cfg.summarizeUrl, 'https://api.reva.ai/pdp/ai/access/ai/trace/summarize');
 });
 
 test('localhost uses http so the mock RTG works without TLS', () => {
   const cfg = loadConfig({ ...base, REVA_HOST: 'localhost:8787' }, NO_CONFIG);
-  assert.equal(cfg.rtgUrl, 'http://localhost:8787/pdp/v2/ai/evaluation');
+  assert.equal(cfg.rtgUrl, 'http://localhost:8787/pdp/ai/access/ai/evaluation');
+  assert.equal(cfg.pluginVersionUrl, 'http://localhost:8787/pdp/ai/access/ai/plugin/version');
   assert.equal(cfg.ingestionUrl, 'http://localhost:8787/ingestion/v2');
+  assert.equal(cfg.summarizeUrl, 'http://localhost:8787/pdp/ai/access/ai/trace/summarize');
 });
 
 test('a host given with a scheme or trailing slash is normalized', () => {
@@ -113,7 +117,7 @@ host = "localhost:9999"
   assert.equal(cfg.authorization, 'from-toml');
   assert.equal(cfg.agentId, 'agent-toml');
   // Host from config.toml when REVA_HOST env is unset
-  assert.equal(cfg.rtgUrl, 'http://localhost:9999/pdp/v2/ai/evaluation');
+  assert.equal(cfg.rtgUrl, 'http://localhost:9999/pdp/ai/access/ai/evaluation');
 });
 
 test('prefers config.toml over env for token/agentId; REVA_HOST env wins over file host', () => {
@@ -133,7 +137,7 @@ host = "localhost:9999"
   );
   assert.equal(cfg.authorization, 'toml-tok');
   assert.equal(cfg.agentId, 'agent-toml');
-  assert.equal(cfg.rtgUrl, 'http://localhost:8787/pdp/v2/ai/evaluation');
+  assert.equal(cfg.rtgUrl, 'http://localhost:8787/pdp/ai/access/ai/evaluation');
 });
 
 test('reads REVA_AUTH_TOKEN from [reva.env]', () => {

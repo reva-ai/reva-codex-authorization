@@ -8,13 +8,11 @@ const deviceId_1 = require("./deviceId");
 const entity_1 = require("./entity");
 const evaluateAll_1 = require("./evaluateAll");
 const hookOutput_1 = require("./hookOutput");
-const hopChain_1 = require("./hopChain");
 const identity_1 = require("./identity");
 const mapping_1 = require("./mapping");
 const pluginPaths_1 = require("./pluginPaths");
 const stdin_1 = require("./stdin");
 const trace_1 = require("./trace");
-const turnCache_1 = require("./turnCache");
 // PostToolUse fires after the tool has already run. An RTG deny cannot undo
 // it — Codex replaces the tool result with the block reason so the model
 // sees why, but the side effect has happened. Same fail-closed posture as
@@ -54,7 +52,6 @@ async function main() {
             `(overCap=${Boolean(toolMapping.overCap)}, candidates=${toolMapping.candidateCount}) — passing through`);
         (0, hookOutput_1.passThroughAndExit)();
     }
-    const turn = (0, turnCache_1.loadOrStartTurn)(input.session_id, input.turn_id, dataDir);
     // trace = this turn, span = one resource of this tool call. Same key
     // (tool_name + tool_input + action + resource) PreToolUse used, so each
     // resource's pair shares one span without shared state.
@@ -67,9 +64,6 @@ async function main() {
             agentType: agentCtx.subAgentType || 'subagent',
         })
         : (0, entity_1.buildEntityDescriptor)('Agent', agentCtx.agentId);
-    const hops = agentCtx.isSubAgent
-        ? (0, hopChain_1.resolveSubAgentLineage)(input.session_id, agentCtx.subAgentId, dataDir)
-        : (0, hopChain_1.loadAgentHops)(input.session_id, dataDir);
     // Same current-hop prompt PreToolUse puts in transmission.userQuery.
     const serializedInput = JSON.stringify(input.tool_input || {});
     const currentHopContent = toolMapping.mappings[0].command?.trim() ||
@@ -78,8 +72,8 @@ async function main() {
     // not closed Cedar context, so the evaluate payload carries it without a
     // schema change.
     const transmission = (0, context_1.buildToolResponseTransmission)(input.tool_response, currentHopContent);
-    const session = (0, turnCache_1.directSessionFromTurn)(input.session_id, turn);
-    const conversationMessages = (0, turnCache_1.conversationFromTurn)(turn);
+    // Thread id only — RTG attaches turn, hops and earlier prompts itself.
+    const session = { id: input.session_id };
     const requests = toolMapping.mappings.map((mapping) => {
         const resourceDescriptor = (0, entity_1.buildEntityDescriptor)(mapping.resourceType, mapping.resourceId, mapping.resourceProperties, mapping.resourceParents);
         const request = {
@@ -88,8 +82,6 @@ async function main() {
             action: { name: mapping.actionName },
             resource: (0, entity_1.directSpecOf)(resourceDescriptor),
             context: (0, context_1.buildActionContext)(mapping, {
-                hops,
-                conversationMessages,
                 activeSessionCount,
                 currentSession,
                 model: input.model,
@@ -100,7 +92,7 @@ async function main() {
         };
         return { mapping, request, traceparent: traceparentFor(mapping) };
     });
-    (0, debug_1.debugLog)(`-> post ${input.tool_name} (turn=${input.turn_id}, resources=${requests.length}, hops=${hops.length})`);
+    (0, debug_1.debugLog)(`-> post ${input.tool_name} (turn=${input.turn_id}, resources=${requests.length})`);
     const aggregate = await (0, evaluateAll_1.evaluateAll)(cfg, requests, dataDir, input.session_id);
     (0, debug_1.debugLog)(`<= PostToolUse outcome=${aggregate.outcome}`);
     switch (aggregate.outcome) {

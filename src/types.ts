@@ -1,5 +1,8 @@
 export interface RevaConfig {
   rtgUrl: string;
+  // GET the minimum supported / current version window for coding-agent
+  // plugin protocol versioning.
+  pluginVersionUrl: string;
   // Sent as the X-API-Token header on BOTH evaluation and ingestion calls —
   // one Reva auth token authenticates everything this plugin does.
   authorization: string;
@@ -15,6 +18,10 @@ export interface RevaConfig {
   // waiting the same 25s default for), but the same `authorization` token.
   ingestionUrl: string;
   ingestionTimeoutMs: number;
+  // POST that closes one prompt trace when the turn finishes (Stop hook), so
+  // RTG can write the trace summary from the hops it already recorded.
+  // Same host and token as evaluation.
+  summarizeUrl: string;
   // Sent as the `policyStoreId` header on evaluation AND ingestion when set,
   // naming which Cedar policy store decides. PROVISIONAL and opt-in: nothing
   // in the confirmed contract requires this header yet, though the mock
@@ -36,8 +43,8 @@ export interface RevaConfig {
 //
 // Worth knowing cold about this shape:
 //   - there is NO `prompt_id`. `turn_id` is present on EVERY turn-scoped
-//     event including PreToolUse — which is why turnCache.ts does not have
-//     to mint its own span id.
+//     event including PreToolUse and Stop — which is why every hook derives
+//     the same trace id from it (trace.ts) without any shared state.
 //   - `tool_use_id` is required on PreToolUse.
 //   - `model` and `permission_mode` are always present.
 //   - SessionStart carries no `turn_id` at all.
@@ -59,7 +66,7 @@ export interface PreToolUseInput {
   // Populated by Codex when this tool call originates inside a thread-spawn
   // subagent; absent for top-level session tool calls. NOT OBSERVED in the
   // 0.151.0 capture session (no spawn_agent call was made), so subagent
-  // handling here remains unverified against a real payload — see hopChain.ts.
+  // handling here remains unverified against a real payload.
   agent_id?: string;
   agent_type?: string;
 }
@@ -83,6 +90,22 @@ export interface UserPromptSubmitInput {
   agent_type?: string;
 }
 
+// Codex's Stop payload (generated schema stop.command.input.schema.json at
+// rust-v0.151.0, `additionalProperties: false`). Fires when the model finishes
+// a turn. `last_assistant_message` is required but nullable: null when the
+// turn ended without assistant text.
+export interface StopInput {
+  session_id: string;
+  turn_id: string;
+  cwd: string;
+  hook_event_name: string;
+  model: string;
+  permission_mode: CodexPermissionMode | string;
+  stop_hook_active: boolean;
+  last_assistant_message: string | null;
+  transcript_path: string | null;
+}
+
 export interface SessionStartInput {
   session_id: string;
   cwd: string;
@@ -98,8 +121,8 @@ export interface SessionStartInput {
 // not redesigned here.
 // ---------------------------------------------------------------------------
 
-// A bare reference to an entity — used for active-turn hops and as the base
-// of direct-AI subject/principal/resource specs.
+// A bare reference to an entity — the base of direct-AI
+// subject/principal/resource specs.
 export interface CedarEntityRef {
   type: string;
   id: string;
@@ -128,25 +151,6 @@ export interface CedarEntityDescriptor {
   parents: CedarEntityRef[];
 }
 
-// One step in the delegation chain leading up to (but not including) the
-// current request's own action — see hopChain.ts for how this is tracked
-// across the stateless per-hook-call processes.
-export interface CedarHop {
-  seq: number;
-  subject: CedarEntityRef;
-  action: { name: string };
-  resource: CedarEntityRef;
-  time: string;
-}
-
-export interface DirectEvalConversationMessage {
-  seq: number;
-  role: 'user' | 'assistant' | 'tool';
-  contentType: string;
-  content: string;
-  timestamp: string;
-}
-
 export interface DirectEvalTransmission {
   promptKey: 'userQuery';
   userQuery: string;
@@ -158,14 +162,13 @@ export interface DirectEvalTransmission {
   response?: string;
 }
 
-// Metadata-only sessions are explicitly supported by RTG Edge. The plugin
-// deliberately omits `messages`: its current hooks do not observe a reliable
-// final assistant response for every completed turn, so adding history would
-// fabricate evidence or create invalid request/response pairs.
+// Thread id only. RTG owns turn numbers, the hops of the current trace and the
+// earlier prompts of the thread, and attaches them for guardrail evaluators
+// itself. Sending `turn`, `startedAt` or `messages` (or `context.hops` /
+// `context.conversation`) would make RTG keep what the plugin supplied instead
+// of what it recorded.
 export interface DirectEvalSession {
   id: string;
-  turn: number;
-  startedAt: string;
 }
 
 export interface CedarRequest {
@@ -173,7 +176,7 @@ export interface CedarRequest {
   // for tool calls, User for invokeAgent itself).
   subject: DirectEvalEntitySpec;
   // principal: the human who ultimately initiated this chain — always the
-  // resolved user, even many hops/subagents deep. Equal to `subject` only
+  // resolved user, even when a subagent is acting. Equal to `subject` only
   // for invokeAgent, where the human IS the one directly acting.
   principal: DirectEvalEntitySpec;
   action: { name: string };

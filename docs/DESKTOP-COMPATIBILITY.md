@@ -54,7 +54,7 @@ Two consequences follow, and both are tested:
 ## What a hook does on an excluded surface
 
  Every registered hook — `SessionStart`, `SessionEnd`, `UserPromptSubmit`,
-`PreToolUse`, `PostToolUse` — plus the detached MCP-ingestion process
+`PreToolUse`, `PostToolUse`, `Stop` — plus the detached MCP-ingestion process
 (`dist/src/ingestMcpServers.js`) behaves the same way:
 
 - reads the hook payload and loads the Reva configuration;
@@ -62,7 +62,7 @@ Two consequences follow, and both are tested:
   payload is malformed;
 - sends the evaluation to Reva and enforces the answer — exit 0 to allow, exit 2 with a
   reason to deny;
-- records the session, turn and spawn state in the plugin's data directory.
+- records the session and spawn state in the plugin's data directory.
 
 With `REVA_DEBUG=1`, every hook logs what it did to stderr and appends the same lines to
 `debug.log` in the plugin's data directory
@@ -82,7 +82,7 @@ following tests:
 | Through the real hook processes: a 200 allows, a 403 denies, malformed input and a missing token fail **closed** (exit 2) | [`test/hookOutput.test.ts`](../test/hookOutput.test.ts) |
 | A missing account id fails closed rather than falling back to a machine id | [`test/config.test.ts`](../test/config.test.ts) |
 | An unrecognised tool is evaluated as `invokeTool`, never dropped | [`test/mapping.test.ts`](../test/mapping.test.ts) |
-| `hooks/hooks.json` registers exactly the five intended hooks, and its matchers select every governed tool | [`test/hooksConfig.test.ts`](../test/hooksConfig.test.ts) |
+| `hooks/hooks.json` registers exactly the six intended hooks, and its matchers select every governed tool | [`test/hooksConfig.test.ts`](../test/hooksConfig.test.ts) |
 
 The surface value is computed separately from the decision path, so no surface — including
 `unknown` — can bypass a check. The real-process decision tests run with every surface
@@ -90,7 +90,7 @@ marker unset; surface detection itself is tested at the unit level.
 
 ## Rollout
 
-This is version **1.0.4** of the plugin (`.codex-plugin/plugin.json`). An older installed
+This is version **2.0.0** of the plugin (`.codex-plugin/plugin.json`). An older installed
 or cached copy keeps running its own older code, so confirm the installed version before
 concluding how a surface is reported. To reinstall:
 

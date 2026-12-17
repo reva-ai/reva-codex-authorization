@@ -2,18 +2,18 @@ import { getActiveSessionCount, markSessionActive } from './activeSessions';
 import { loadConfig } from './config';
 import { debugLog } from './debug';
 import { resolveMachineId } from './deviceId';
+import { truncatePrompt } from './context';
 import { additionalContextAndExit, allowAndExit, conditionalAllowNotice, denyAndExit, passThroughAndExit } from './hookOutput';
-import { startTurnHops } from './hopChain';
 import { resolveSessionEntrypoint, resolveUserEmail } from './identity';
 import { buildInvokeAgentRequest } from './invokeAgent';
 import { triggerMcpDiscoveryIfDue } from './mcpIngestionTrigger';
+import { readPluginVersionGate } from './pluginVersionGate';
 import { evaluate } from './rtgClient';
 import { resolveDataDir } from './pluginPaths';
 import { resetSpawnCounter } from './spawnCounter';
 import { readStdin } from './stdin';
 import { buildSessionContext, buildTraceId, deriveSpanId, traceparentHeader } from './trace';
-import { CedarHop, UserPromptSubmitInput } from './types';
-import { directSessionFromTurn, startTurn, truncatePrompt } from './turnCache';
+import { UserPromptSubmitInput } from './types';
 
 // UserPromptSubmit gates the whole turn: one invokeAgent evaluation of
 // User -> Agent, before Codex does anything with the prompt.
@@ -25,6 +25,15 @@ async function main(): Promise<void> {
   const input: UserPromptSubmitInput = JSON.parse(raw);
   const cfg = loadConfig();
   const dataDir = resolveDataDir();
+
+  // SessionStart latches an outdated plugin. Block the turn here before
+  // evaluate so the model never runs on a version-blocked session.
+  // (SessionStart itself cannot block under Codex's schema.)
+  const versionGate = readPluginVersionGate(input.session_id, dataDir);
+  if (versionGate.status === 'blocked') {
+    debugLog(`UserPromptSubmit: plugin version blocked — ${versionGate.reason}`);
+    denyAndExit(versionGate.reason);
+  }
 
   // Closes the gap between SessionStart's once-per-session discovery pass
   // and an MCP server added mid-session: UserPromptSubmit fires every turn,
@@ -41,13 +50,10 @@ async function main(): Promise<void> {
   const currentSession = markSessionActive(cfg.agentId, input.session_id, resolveSessionEntrypoint(), dataDir);
   const activeSessionCount = getActiveSessionCount(cfg.agentId, dataDir);
 
-  // Codex's own turn_id is the turn boundary — this plugin no longer has to
-  // mint one. startTurn records the prompt against it and advances the
-  // ordinal that DirectEvalSession.turn needs.
-  const turn = startTurn(input.session_id, input.turn_id, input.prompt, dataDir);
-  // Same turn boundary resets the subagent spawn counter — each turn's
-  // first spawn is #1 again, not a continuation of every prior turn's count
-  // (see spawnCounter.ts's own comment on why).
+  // Codex's own turn_id is the turn boundary — this plugin does not mint or
+  // store one. The turn boundary resets the subagent spawn counter — each
+  // turn's first spawn is #1 again, not a continuation of every prior turn's
+  // count (see spawnCounter.ts's own comment on why).
   resetSpawnCounter(input.session_id, dataDir);
   // This hook opens the turn, so its trace id is the one every tool call in
   // the turn will derive. Its own span is the prompt evaluation itself.
@@ -60,7 +66,8 @@ async function main(): Promise<void> {
     userEmail,
     cfg.agentId,
     prompt,
-    directSessionFromTurn(input.session_id, turn),
+    // Thread id only — RTG attaches turn, hops and earlier prompts itself.
+    { id: input.session_id },
     activeSessionCount,
     currentSession,
     // `model` comes straight off the hook payload, where Codex declares it
@@ -75,18 +82,8 @@ async function main(): Promise<void> {
   const result = await evaluate(cfg, request, traceparent, dataDir, input.session_id);
   debugLog(`<- decision=${result.decision}${result.inactive ? ' (inactive)' : ''}${result.reason ? ` reason="${result.reason}"` : ''}`);
 
-  // Record this invokeAgent as the base of this turn's hop chain regardless
-  // of the decision, so a subsequent tool call (if the turn proceeds) has it
-  // to build on — mirrors how the spawn counter also advances on every
-  // attempt, not just approved ones.
-  const invokeAgentHop: CedarHop = {
-    seq: 1,
-    subject: request.subject,
-    action: { name: 'invokeAgent' },
-    resource: request.resource,
-    time: new Date().toISOString(),
-  };
-  startTurnHops(input.session_id, invokeAgentHop, dataDir);
+  // RTG records this invokeAgent as the first hop of the turn's trace from the
+  // evaluate call above — nothing is kept locally.
 
   if (result.inactive) passThroughAndExit();
   if (result.decision === 'deny') denyAndExit(result.reason || "Blocked by your organization's security policy.");

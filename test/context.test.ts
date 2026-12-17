@@ -7,23 +7,16 @@ import {
   buildTransmission,
   osAttribute,
   serializeToolResponse,
+  truncatePrompt,
 } from '../src/context';
 import { AGENT_TYPE } from '../src/ingestionClient';
-import { CedarActionMapping, CedarHop } from '../src/types';
+import { CedarActionMapping } from '../src/types';
 
 const session = { sessionId: 'sess-1', entrypoint: 'cli', lastSeen: 1234 };
 
 function mapping(actionName: CedarActionMapping['actionName'], extra: Partial<CedarActionMapping> = {}): CedarActionMapping {
   return { actionName, resourceType: 'File', resourceId: 'repo/a.ts', ...extra };
 }
-
-const hop: CedarHop = {
-  seq: 1,
-  subject: { type: 'User', id: 'alice@example.com' },
-  action: { name: 'invokeAgent' },
-  resource: { type: 'Agent', id: 'agent-a' },
-  time: '2026-08-19T10:00:00Z',
-};
 
 test('agentType is the Codex constant on every action', () => {
   assert.equal(AGENT_TYPE, 'Codex');
@@ -66,20 +59,18 @@ test('subagentIndex is sent only on spawn, and defaults to 1', () => {
   }
 });
 
-test('hops is always present, empty for the first hop of a turn', () => {
-  assert.deepEqual(buildActionContext(mapping('write')).hops, []);
-  assert.deepEqual(buildActionContext(mapping('write'), { hops: [hop] }).hops, [hop]);
-  assert.deepEqual(buildInvokeAgentContext().hops, []);
-});
-
-test('conversation is omitted entirely when there is no prompt to report', () => {
-  assert.ok(!('conversation' in buildActionContext(mapping('write'))));
-  const withPrompt = buildActionContext(mapping('write'), {
-    conversationMessages: [
-      { seq: 1, role: 'user', contentType: 'text/plain', content: 'hi', timestamp: '2026-08-19T10:00:00Z' },
-    ],
-  });
-  assert.equal(withPrompt.conversation.messages.length, 1);
+test('context never carries hops or conversation — RTG records those itself', () => {
+  // If the caller supplies them RTG keeps them and does not attach what it
+  // recorded, so even a stray extra must not reach the wire.
+  const actions = ['executeBash', 'read', 'write', 'edit', 'glob', 'grep', 'invokeTool', 'spawn'] as const;
+  for (const action of actions) {
+    const ctx = buildActionContext(mapping(action), { hops: [{ seq: 1 }], conversationMessages: [{ seq: 1 }] } as any);
+    assert.ok(!('hops' in ctx), `${action} must not carry hops`);
+    assert.ok(!('conversation' in ctx), `${action} must not carry conversation`);
+  }
+  const invokeAgent = buildInvokeAgentContext();
+  assert.ok(!('hops' in invokeAgent));
+  assert.ok(!('conversation' in invokeAgent));
 });
 
 test('session scalars ride on every action, defaulting to empty rather than undefined', () => {
@@ -190,4 +181,13 @@ test('machineId is left out, never sent empty, when no real id was read', () => 
   assert.ok(!('machineId' in buildActionContext(mapping('write'))));
   assert.ok(!('machineId' in buildInvokeAgentContext()));
   assert.ok(!('machineId' in buildActionContext(mapping('write'), { machineId: '' })));
+});
+
+test('a prompt of up to 10000 characters is kept whole', () => {
+  const prompt = 'x'.repeat(10000);
+  assert.equal(truncatePrompt(prompt), prompt);
+});
+
+test('a longer prompt is truncated to 10000 characters with an ellipsis', () => {
+  assert.equal(truncatePrompt('x'.repeat(10001)), `${'x'.repeat(10000)}…`);
 });

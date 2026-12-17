@@ -20,7 +20,7 @@ import { test } from 'node:test';
 // and, on every path, that no rejected field is ever emitted.
 
 // A fixed, obviously fake machine id, saved into each run's data directory so
-// the hooks never depend on the runner having one (GitLab's Alpine image has
+// the hooks never depend on the runner having one (minimal CI images such as Alpine have
 // no /etc/machine-id). deviceId.ts reads this saved copy before the OS.
 const TEST_MACHINE_ID = '00000000-0000-4000-8000-000000000001';
 
@@ -66,7 +66,9 @@ async function runHook(
     req.on('end', () => {
       let body: any;
       try {
-        body = JSON.parse(raw);
+        // The wire body nests the Reva fields under rtg/a2a; unwrap so the
+        // assertions below read them directly.
+        body = JSON.parse(raw)?.['rtg/a2a'];
       } catch {
         body = undefined;
       }
@@ -514,4 +516,46 @@ test('end to end: UserPromptSubmit sends the same model on invokeAgent', async (
   assert.equal(run.code, 0, run.stderr);
   assert.equal(run.requests[0].action.name, 'invokeAgent');
   assert.equal(run.requests[0].context.model, 'gpt-5.6-terra');
+});
+
+// RTG records the hops of a trace and the thread's earlier prompts itself.
+// Anything the plugin supplies here would be kept INSTEAD of what RTG
+// recorded, so every request must carry the thread id and nothing more.
+function assertNoLocalHistory(request: any): void {
+  assert.deepEqual(request.session, { id: 'sess-1' });
+  assert.equal('hops' in request.context, false, 'context.hops must not be sent');
+  assert.equal('conversation' in request.context, false, 'context.conversation must not be sent');
+  assert.equal('hops' in request, false);
+}
+
+test('end to end: no hops, no conversation, and a thread-id-only session on any hook', async (t) => {
+  const repo = makeRepo(t);
+  const prompt = await runHook(
+    'authorizePrompt.js',
+    {
+      session_id: 'sess-1',
+      turn_id: 'turn-1',
+      cwd: repo,
+      hook_event_name: 'UserPromptSubmit',
+      model: 'gpt-5.6-terra',
+      permission_mode: 'default',
+      prompt: 'do the thing',
+      transcript_path: null,
+    },
+    ALLOW,
+  );
+  assert.equal(prompt.code, 0, prompt.stderr);
+  assertNoLocalHistory(prompt.requests[0]);
+
+  const pre = await runHook('authorize.js', preToolInput(repo), ALLOW);
+  assert.equal(pre.code, 0, pre.stderr);
+  assertNoLocalHistory(pre.requests[0]);
+
+  const post = await runHook(
+    'authorizePost.js',
+    preToolInput(repo, { hook_event_name: 'PostToolUse', tool_response: { ok: true } }),
+    ALLOW,
+  );
+  assert.equal(post.code, 0, post.stderr);
+  assertNoLocalHistory(post.requests[0]);
 });

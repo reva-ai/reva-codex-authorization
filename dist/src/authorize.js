@@ -8,7 +8,6 @@ const deviceId_1 = require("./deviceId");
 const entity_1 = require("./entity");
 const evaluateAll_1 = require("./evaluateAll");
 const hookOutput_1 = require("./hookOutput");
-const hopChain_1 = require("./hopChain");
 const identity_1 = require("./identity");
 const mapping_1 = require("./mapping");
 const mcpIngestionTrigger_1 = require("./mcpIngestionTrigger");
@@ -16,7 +15,6 @@ const pluginPaths_1 = require("./pluginPaths");
 const spawnCounter_1 = require("./spawnCounter");
 const stdin_1 = require("./stdin");
 const trace_1 = require("./trace");
-const turnCache_1 = require("./turnCache");
 async function main() {
     const raw = await (0, stdin_1.readStdin)();
     const input = JSON.parse(raw);
@@ -81,9 +79,8 @@ async function main() {
     // this tool call. The span key is tool_name + tool_input + action +
     // resource (toolSpanKey), which PostToolUse sees identically, so each
     // resource's pre/post pair shares one span without either process having
-    // to tell the other anything. loadOrStartTurn only persists what
-    // turn_id can't give us: the prompt text, the turn ordinal and startedAt.
-    const turn = (0, turnCache_1.loadOrStartTurn)(input.session_id, input.turn_id, dataDir);
+    // to tell the other anything. Nothing is persisted for this: RTG records
+    // the hops of the trace itself.
     const traceId = (0, trace_1.buildTraceId)(input.turn_id);
     const traceparentFor = (mapping) => (0, trace_1.traceparentHeader)(traceId, (0, trace_1.deriveSpanId)(traceId, (0, trace_1.toolSpanKey)(input.tool_name, input.tool_input, mapping)));
     // Cumulative spawn count for this turn — only computed (and only
@@ -102,10 +99,6 @@ async function main() {
             agentType: agentCtx.subAgentType || 'subagent',
         })
         : (0, entity_1.buildEntityDescriptor)('Agent', agentCtx.agentId);
-    const subject = (0, entity_1.refOf)(subjectDescriptor);
-    const hops = agentCtx.isSubAgent
-        ? (0, hopChain_1.resolveSubAgentLineage)(input.session_id, agentCtx.subAgentId, dataDir)
-        : (0, hopChain_1.loadAgentHops)(input.session_id, dataDir);
     // The current transmission describes this tool hop. If the host calls this
     // hook without UserPromptSubmit, use only real action data observed here,
     // because the endpoint rejects a blank current prompt.
@@ -113,8 +106,8 @@ async function main() {
     const currentHopContent = toolMapping.mappings[0].command?.trim() ||
         (serializedInput !== '{}' ? serializedInput : input.tool_name);
     const transmission = (0, context_1.buildTransmission)(currentHopContent, 'assistant', input.tool_name);
-    const session = (0, turnCache_1.directSessionFromTurn)(input.session_id, turn);
-    const conversationMessages = (0, turnCache_1.conversationFromTurn)(turn);
+    // Thread id only — RTG attaches turn, hops and earlier prompts itself.
+    const session = { id: input.session_id };
     // One CedarRequest per resource this single tool call touches. Everything
     // except `resource` and the per-action context is identical across them,
     // so the RTG sees N views of one action rather than N unrelated actions.
@@ -127,8 +120,6 @@ async function main() {
             resource: (0, entity_1.directSpecOf)(resourceDescriptor),
             context: (0, context_1.buildActionContext)(mapping, {
                 subagentIndex,
-                hops,
-                conversationMessages,
                 activeSessionCount,
                 currentSession,
                 model: input.model,
@@ -139,20 +130,6 @@ async function main() {
         };
         return { mapping, request, traceparent: traceparentFor(mapping) };
     });
-    // If this action IS a spawn, queue the lineage the resulting subagent
-    // should inherit — see hopChain.ts for why this is a FIFO queue and what
-    // would have to be observed to replace it with SubagentStart's agent_id.
-    if (isSpawn) {
-        const spawnMapping = toolMapping.mappings.find((m) => m.actionName === 'spawn');
-        const spawnHop = {
-            seq: hops.length + 1,
-            subject,
-            action: { name: 'spawn' },
-            resource: { type: spawnMapping.resourceType, id: spawnMapping.resourceId },
-            time: new Date().toISOString(),
-        };
-        (0, hopChain_1.enqueuePendingSpawnLineage)(input.session_id, hops, spawnHop, dataDir);
-    }
     const aggregate = await (0, evaluateAll_1.evaluateAll)(cfg, requests, dataDir, input.session_id);
     (0, debug_1.debugLog)(`<= PreToolUse outcome=${aggregate.outcome}`);
     switch (aggregate.outcome) {

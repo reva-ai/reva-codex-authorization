@@ -71,7 +71,7 @@ change `ref`.
 1. Sign in to Codex with your ChatGPT Business or Enterprise account.
 2. Start a Codex session. When Codex asks about the new Reva Security hooks, choose
    **Trust all and continue**.
-3. If you skipped that prompt, run `/hooks` and trust the five Reva Security hooks.
+3. If you skipped that prompt, run `/hooks` and trust the six Reva Security hooks.
 
 ## Updating
 

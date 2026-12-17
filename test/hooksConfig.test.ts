@@ -18,15 +18,16 @@ test('no BOM — Codex’s Rust parser rejects one outright', () => {
   assert.ok(!(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf));
 });
 
-test('registers exactly the five intended events', () => {
+test('registers exactly the six intended events', () => {
   assert.deepEqual(Object.keys(doc.hooks).sort(), [
     'PostToolUse',
     'PreToolUse',
     'SessionEnd',
     'SessionStart',
+    'Stop',
     'UserPromptSubmit',
   ]);
-  assert.equal(handlers.length, 5);
+  assert.equal(handlers.length, 6);
 });
 
 test('every Windows command propagates the child exit code', () => {
@@ -99,4 +100,15 @@ test('SessionStart is scoped to real session starts, UserPromptSubmit to every p
 test('SessionEnd uses a short timeout for local cleanup only', () => {
   assert.equal(doc.hooks.SessionEnd[0].matcher, undefined);
   assert.equal(doc.hooks.SessionEnd[0].hooks[0].timeout, 5);
+});
+
+test('Stop is the end-of-turn summarize hook: no matcher, short timeout, not blocking', () => {
+  assert.equal(doc.hooks.Stop.length, 1);
+  assert.equal(doc.hooks.Stop[0].matcher, undefined);
+  const handler = doc.hooks.Stop[0].hooks[0];
+  assert.match(handler.command, /dist\/src\/stop\.js"$/);
+  assert.match(handler.commandWindows, /dist\/src\/stop\.js"; exit \$LASTEXITCODE$/);
+  // Best-effort and nothing waits on its answer, so it must not hold a turn
+  // open as long as an evaluating hook can.
+  assert.ok(handler.timeout > 0 && handler.timeout <= 15, `Stop timeout should be short: ${handler.timeout}`);
 });

@@ -348,7 +348,7 @@ function resolveSessionEntrypoint(env = process.env) {
 // UNVERIFIED against a real payload: the 0.151.0 capture session made no
 // spawn_agent call and no record carried agent_id. The fields are declared
 // optional on the PreToolUse/PostToolUse input schemas and required on
-// SubagentStart, but this plugin has not observed one. See hopChain.ts.
+// SubagentStart, but this plugin has not observed one.
 function resolveAgentContext(configuredAgentId, hookInput) {
     const isSubAgent = Boolean(hookInput.agent_id);
     return {

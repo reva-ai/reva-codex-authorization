@@ -1,18 +1,27 @@
 import * as nodeOs from 'node:os';
 import { ActiveSession } from './activeSessions';
 import { AGENT_TYPE } from './ingestionClient';
-import {
-  CedarActionMapping,
-  CedarHop,
-  DirectEvalConversationMessage,
-  DirectEvalTransmission,
-} from './types';
+import { CedarActionMapping, DirectEvalTransmission } from './types';
+
+// Sent as the invokeAgent userQuery. An RTG 413 fails open for that request,
+// so raise this only after confirming the RTG accepts the resulting request
+// size.
+const MAX_PROMPT_LENGTH = 10000;
+
+export function truncatePrompt(prompt: string): string {
+  return prompt.length > MAX_PROMPT_LENGTH ? `${prompt.slice(0, MAX_PROMPT_LENGTH)}…` : prompt;
+}
 
 // The CodingAgent Cedar schema declares a DIFFERENT context shape per
 // action — Cedar treats context records as closed, so sending an attribute
 // an action doesn't declare is a schema violation, not a harmless extra
-// field. The direct-AI endpoint projects `conversation` and `hops` out as
-// active-turn evidence before validating the remaining managed context.
+// field.
+//
+// RTG owns thread history for guardrail evaluators (the earlier hops of this
+// trace and the earlier prompts of the thread). Do not send `context.hops`,
+// `context.conversation` or `session.messages`: if the caller supplies them,
+// RTG keeps them and will not attach what it recorded. Nothing is persisted
+// locally for them either.
 //
 // `prompt` is deliberately NOT sent in `context` — the RTG manages that
 // field itself (derived server-side from `transmission`) and rejects any
@@ -31,8 +40,9 @@ import {
 // relying on this in production; it is the second entry under "Schema
 // requests for the Reva side" in the README.
 //
-// Shape per action, and which of them Codex can actually reach:
-//   invokeAgent:  { timestamp (required), hops: [] }             reachable
+// Shape per action (Cedar policy scalars only), and which of them Codex can
+// actually reach:
+//   invokeAgent:  { timestamp (required) }                       reachable
 //   invokeTool:   { timestamp (required) }                       reachable (MCP)
 //   spawn:        { timestamp, subagentIndex (required) }        reachable (spawn_agent)
 //   executeBash:  { timestamp, command (required, real string) } reachable (Bash)
@@ -81,11 +91,6 @@ export interface ActionContextExtras {
   // Cumulative count of subagents spawned so far this turn (1 = first
   // spawn) — only meaningful for, and only sent on, the spawn action.
   subagentIndex?: number;
-  // Completed lineage before the current action. Top-level
-  // subject/action/resource/transmission describe the current action, so it
-  // must not be duplicated here.
-  hops?: CedarHop[];
-  conversationMessages?: DirectEvalConversationMessage[];
   // How many sessions are currently active on this machine (this Agent),
   // including the one making this very request — so 1 means nothing else is
   // running right now. Local-only: no visibility into other machines.
@@ -112,16 +117,6 @@ export function osAttribute(platform: NodeJS.Platform = nodeOs.platform()): 'Win
   return 'Linux';
 }
 
-function activeTurnEvidence(extras: ActionContextExtras): Record<string, any> {
-  const messages = extras.conversationMessages || [];
-  return {
-    // Canonical direct-AI placement. An empty array is meaningful for the
-    // first hop of a turn and keeps every request on one stable shape.
-    hops: extras.hops || [],
-    ...(messages.length > 0 ? { conversation: { messages } } : {}),
-  };
-}
-
 function activeSessionFields(extras: ActionContextExtras): Record<string, any> {
   return {
     activeSessionCount: extras.activeSessionCount ?? 0,
@@ -140,23 +135,22 @@ export function buildActionContext(
   extras: ActionContextExtras = {},
 ): Record<string, any> {
   const timestamp = Date.now();
-  const evidence = activeTurnEvidence(extras);
   const sessions = activeSessionFields(extras);
   switch (mapping.actionName) {
     case 'invokeTool':
-      return { timestamp, ...evidence, ...sessions };
+      return { timestamp, ...sessions };
     case 'spawn':
-      return { timestamp, subagentIndex: extras.subagentIndex ?? 1, ...evidence, ...sessions };
+      return { timestamp, subagentIndex: extras.subagentIndex ?? 1, ...sessions };
     case 'executeBash':
-      return { timestamp, command: mapping.command ?? '', ...evidence, ...sessions };
+      return { timestamp, command: mapping.command ?? '', ...sessions };
     case 'read':
     case 'write':
     case 'edit':
     case 'glob':
     case 'grep':
-      return { timestamp, ...evidence, ...sessions };
+      return { timestamp, ...sessions };
     default:
-      return { timestamp, ...evidence, ...sessions };
+      return { timestamp, ...sessions };
   }
 }
 
@@ -167,7 +161,6 @@ export function buildInvokeAgentContext(
 ): Record<string, any> {
   return {
     timestamp: Date.now(),
-    hops: [],
     ...activeSessionFields({ activeSessionCount, currentSession, ...extras }),
   };
 }
